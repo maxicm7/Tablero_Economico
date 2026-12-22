@@ -6,3 +6,4 @@ openpyxl>=3.1
 requests>=2.31
 statsmodels>=0.14
 scipy>=1.11
+yfinance>=0.2.40

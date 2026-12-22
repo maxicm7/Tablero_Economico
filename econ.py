@@ -4,7 +4,7 @@ Fuentes (todas públicas y sin clave):
 - datos.gob.ar, API de Series de Tiempo (INDEC, Hacienda, Energía)
 - BCRA, Estadísticas Monetarias v4.0
 - ArgentinaDatos (riesgo país y dólares)
-- FRED (petróleo, cobre, bono del Tesoro de EE.UU.)
+- Yahoo Finance y, si falla, FRED (petróleo, cobre, bono del Tesoro de EE.UU.)
 """
 import io
 import warnings
@@ -41,8 +41,11 @@ LIDERES = ["Recaudación total", "Recaudación DGI (IVA, Ganancias y otros)", "S
 
 BCRA = {"Reservas (millones USD)": 1, "Dólar minorista": 4, "Dólar mayorista": 5, "Tasa BADLAR (% anual)": 7,
         "Base monetaria (millones ARS)": 15, "Inflación mensual (%)": 27, "Inflación interanual (%)": 28}
-FRED = {"Petróleo Brent (USD/barril)": "DCOILBRENTEU", "Petróleo WTI (USD/barril)": "DCOILWTICO",
-        "Cobre (USD/tonelada)": "PCOPPUSDM", "Bono del Tesoro EE.UU. 10 años (%)": "DGS10"}
+# nombre: (ticker de Yahoo Finance, código FRED, factor para llevar Yahoo a la unidad de FRED)
+MERCADO = {"Petróleo Brent (USD/barril)": ("BZ=F", "DCOILBRENTEU", 1.0),
+           "Petróleo WTI (USD/barril)": ("CL=F", "DCOILWTICO", 1.0),
+           "Cobre (USD/tonelada)": ("HG=F", "PCOPPUSDM", 2204.62),   # Yahoo cotiza en USD por libra
+           "Bono del Tesoro EE.UU. 10 años (%)": ("^TNX", "DGS10", 1.0)}
 DOLARES = {"Dólar blue": "blue", "Dólar MEP": "bolsa", "Dólar CCL": "contadoconliqui"}
 
 
@@ -89,12 +92,42 @@ def leer_dolar(casa):
     return s[~s.index.duplicated()].sort_index()
 
 
-def leer_fred(codigo):
-    txt = _get("https://fred.stlouisfed.org/graph/fredgraph.csv", params=dict(id=codigo)).text
+def leer_yahoo(ticker, desde="2015-01-01"):
+    import yfinance as yf
+    df = yf.download(ticker, start=desde, progress=False, auto_adjust=False, threads=False)
+    if df is None or df.empty:
+        raise ValueError("Yahoo no devolvió datos")
+    s = df["Close"]
+    if isinstance(s, pd.DataFrame):
+        s = s.iloc[:, 0]
+    s.index = pd.to_datetime(s.index).tz_localize(None)
+    return s.dropna().astype(float).sort_index()
+
+
+def leer_fred(codigo, desde="2015-01-01"):
+    r = requests.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params=dict(id=codigo, cosd=desde),
+                     timeout=60, headers={"User-Agent": "Mozilla/5.0"})
+    r.raise_for_status()
+    txt = r.text
     df = pd.read_csv(io.StringIO(txt))
     s = pd.to_numeric(df.iloc[:, 1], errors="coerce")
     s.index = pd.to_datetime(df.iloc[:, 0])
     return s.dropna().sort_index()
+
+
+def leer_mercado(nombre):
+    """Primero Yahoo Finance (rápido); si falla, FRED."""
+    ticker, codigo, factor = MERCADO[nombre]
+    try:
+        s = leer_yahoo(ticker) * factor
+        if ticker == "^TNX" and s.median() > 20:      # versiones viejas lo cotizaban ×10
+            s = s / 10
+        return s, "Yahoo Finance"
+    except Exception as ex_y:
+        try:
+            return leer_fred(codigo), "FRED"
+        except Exception as ex_f:
+            raise RuntimeError(f"Yahoo: {type(ex_y).__name__}; FRED: {type(ex_f).__name__}") from ex_f
 
 
 # ---------------------------------------------------------------- transformaciones

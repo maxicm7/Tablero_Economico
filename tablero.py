@@ -43,8 +43,8 @@ def cargar_todo():
         tareas[nombre] = (e.leer_datos, sid)
     for nombre, i in e.BCRA.items():
         tareas[nombre] = (e.leer_bcra, i)
-    for nombre, c in e.FRED.items():
-        tareas[nombre] = (e.leer_fred, c)
+    for nombre in e.MERCADO:
+        tareas[nombre] = (e.leer_mercado, nombre)
     for nombre, c in e.DOLARES.items():
         tareas[nombre] = (e.leer_dolar, c)
     tareas["Riesgo país (puntos)"] = (e.leer_riesgo_pais, None)
@@ -52,22 +52,26 @@ def cargar_todo():
     def correr(item):
         nombre, (f, arg) = item
         try:
-            return nombre, (f(arg) if arg is not None else f()), None
+            r = f(arg) if arg is not None else f()
+            if isinstance(r, tuple):              # (serie, fuente) de leer_mercado
+                ORIGEN[nombre] = r[1]
+                r = r[0]
+            return nombre, r, None
         except Exception as ex:
             return nombre, None, f"{type(ex).__name__}: {str(ex)[:120]}"
 
-    datos, errores = {}, {}
+    datos, errores, ORIGEN = {}, {}, {}
     with ThreadPoolExecutor(max_workers=8) as ex:
         for nombre, s, err in ex.map(correr, tareas.items()):
             if s is not None and len(s):
                 datos[nombre] = s
             else:
                 errores[nombre] = err or "sin datos"
-    return datos, errores, pd.Timestamp.now(tz="America/Argentina/Buenos_Aires").strftime("%d/%m/%Y %H:%M")
+    return datos, errores, ORIGEN, pd.Timestamp.now(tz="America/Argentina/Buenos_Aires").strftime("%d/%m/%Y %H:%M")
 
 
 with st.spinner("Descargando datos de INDEC, BCRA, Hacienda y mercados…"):
-    D, ERR, HORA = cargar_todo()
+    D, ERR, ORIGEN, HORA = cargar_todo()
 
 st.title("Tablero económico del negocio")
 c1, c2 = st.columns([4, 1])
@@ -358,7 +362,7 @@ with t5:
 with t6:
     filas = []
     fuentes = {**{n: f"datos.gob.ar ({sid})" for _, n, _, sid, _ in e.CATALOGO}, **{n: f"BCRA (variable {i})" for n, i in e.BCRA.items()},
-               **{n: f"FRED ({c})" for n, c in e.FRED.items()}, **{n: "ArgentinaDatos" for n in e.DOLARES},
+               **{n: f"{ORIGEN.get(n, 'Yahoo Finance / FRED')} ({v[0] if ORIGEN.get(n) == 'Yahoo Finance' else v[1]})" for n, v in e.MERCADO.items()}, **{n: "ArgentinaDatos" for n in e.DOLARES},
                "Riesgo país (puntos)": "ArgentinaDatos"}
     for n, s in D.items():
         filas.append({"Serie": n, "Fuente": fuentes.get(n, ""), "Desde": s.index[0].strftime("%m/%Y"),
@@ -372,4 +376,4 @@ with t6:
         if pron is not None:
             pron.drop(columns="se_log").to_excel(w, sheet_name="Pronóstico EMAE")
     st.download_button("Descargar Excel con todas las series", buf.getvalue(), "tablero_economico.xlsx")
-    st.caption("Fuentes: INDEC y Hacienda vía datos.gob.ar, BCRA, ArgentinaDatos y FRED (Reserva Federal de St. Louis).")
+    st.caption("Fuentes: INDEC y Hacienda vía datos.gob.ar, BCRA, ArgentinaDatos, Yahoo Finance y FRED (Reserva Federal de St. Louis).")
